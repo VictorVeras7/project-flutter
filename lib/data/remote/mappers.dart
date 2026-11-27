@@ -6,7 +6,16 @@ import '../profile.dart';
 import 'api_models.dart';
 
 extension ProfileDtoMapper on ProfileDto {
-  Profile toProfile() => Profile(name: name, email: email, phone: phone);
+  // A foto vem relativa à base da API.
+  Profile toProfile(String baseUrl) => Profile(
+    name: name,
+    email: email,
+    phone: phone,
+    avatarUrl: switch (avatarUrl) {
+      final String path => '$baseUrl$path',
+      null => null,
+    },
+  );
 }
 
 extension SettingsDtoMapper on SettingsDto {
@@ -80,6 +89,13 @@ extension AddressDtoMapper on AddressDto {
     line: line,
     cityLine: cityLine,
     selected: isSelected,
+    form: AddressForm(
+      cep: cep,
+      street: street,
+      complement: complement,
+      neighborhood: neighborhood,
+      city: city,
+    ),
   );
 }
 

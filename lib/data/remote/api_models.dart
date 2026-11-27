@@ -224,7 +224,11 @@ class AddressDto {
       street = json['street'] as String,
       line = json['line'] as String,
       cityLine = json['cityLine'] as String,
-      isSelected = json['isSelected'] as bool? ?? false;
+      isSelected = json['isSelected'] as bool? ?? false,
+      cep = json['cep'] as String? ?? '',
+      complement = json['complement'] as String? ?? '',
+      neighborhood = json['neighborhood'] as String? ?? '',
+      city = json['city'] as String? ?? '';
 
   final int id;
   final String label;
@@ -232,6 +236,10 @@ class AddressDto {
   final String line;
   final String cityLine;
   final bool isSelected;
+  final String cep;
+  final String complement;
+  final String neighborhood;
+  final String city;
 }
 
 class PaymentMethodDto {
@@ -375,11 +383,14 @@ class ProfileDto {
   ProfileDto.fromJson(Json json)
     : name = json['name'] as String,
       email = json['email'] as String,
-      phone = json['phone'] as String? ?? '';
+      phone = json['phone'] as String? ?? '',
+      avatarUrl = json['avatarUrl'] as String?;
 
   final String name;
   final String email;
   final String phone;
+  // Caminho relativo à base da API: "/uploads/avatars/1-ab12.jpg".
+  final String? avatarUrl;
 }
 
 class SettingsDto {

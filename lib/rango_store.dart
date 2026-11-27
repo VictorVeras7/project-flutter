@@ -210,7 +210,7 @@ class RangoStore extends ChangeNotifier {
       _api.paymentMethods(),
       _api.unreadNotificationCount(),
     ).wait;
-    profile = me.toProfile();
+    profile = me.toProfile(_api.baseUrl);
     _setSettings(settings);
     _setAddresses(addressList);
     paymentMethods = [for (final p in payments) p.toPaymentMethod()];

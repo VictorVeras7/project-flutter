@@ -263,6 +263,9 @@ class RangoApi {
 
   // Perfil e configurações
 
+  // Base das URLs relativas que a API devolve (foto do perfil).
+  String get baseUrl => _baseUrl;
+
   Future<ProfileDto> me() async =>
       ProfileDto.fromJson(await _call('GET', '/me'));
 
