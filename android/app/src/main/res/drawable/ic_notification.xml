@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Ícone pequeno da notificação (o sistema usa só a forma, em branco): sacola do Rango, o mesmo do KMP. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M6,7h12l1.5,13.5a1.5,1.5 0,0 1,-1.5 1.5H6a1.5,1.5 0,0 1,-1.5 -1.5L6,7zM9,7V6a3,3 0,0 1,6 0v1h-1.6V6a1.4,1.4 0,0 0,-2.8 0v1H9z" />
+</vector>
