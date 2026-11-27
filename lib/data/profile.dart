@@ -56,13 +56,39 @@ class NotificationPrefs {
 }
 
 class Profile {
-  const Profile({required this.name, required this.email, required this.phone});
+  const Profile({
+    required this.name,
+    required this.email,
+    required this.phone,
+    this.avatarUrl,
+  });
 
   final String name;
   final String email;
   final String phone;
+  // Endereço completo da foto; null = sem foto (mostra as iniciais).
+  final String? avatarUrl;
 
   String get initials => avatarInitials(name);
+  bool get hasPhoto => avatarUrl != null;
+}
+
+// Mesmas regras do cadastro; o servidor confere de novo (ex.: e-mail já usado).
+Map<String, String> validateProfile({
+  required String name,
+  required String email,
+  required String phone,
+}) {
+  final digits = phone.replaceAll(RegExp(r'\D'), '').length;
+  return {
+    if (name.trim().length < 3) 'name': 'Informe seu nome completo.',
+    if (!RegExp(
+      r'^[^@\s]+@[^@\s]+\.[a-z]{2,}$',
+      caseSensitive: false,
+    ).hasMatch(email.trim()))
+      'email': 'E-mail inválido.',
+    if (digits < 10 || digits > 11) 'phone': 'Telefone incompleto.',
+  };
 }
 
 // Avatar sem foto: as duas primeiras letras do primeiro nome, como na Home.
