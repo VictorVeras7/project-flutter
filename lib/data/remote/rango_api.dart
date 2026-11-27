@@ -1,8 +1,10 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
 
+import '../checkout.dart';
 import '../search.dart';
 import 'api_models.dart';
 import 'platform.dart';
@@ -32,6 +34,14 @@ const _sessionExpired = ApiException(
   'SESSION_EXPIRED',
   'Sua sessão expirou. Entre novamente.',
 );
+
+// Arquivo enviado em multipart no lugar do corpo JSON.
+class _Upload {
+  const _Upload(this.bytes, this.filename);
+
+  final Uint8List bytes;
+  final String filename;
+}
 
 class RangoApi {
   RangoApi({http.Client? client, SessionStorage? storage, String? baseUrl})
@@ -223,6 +233,14 @@ class RangoApi {
     ),
   );
 
+  Future<AddressDto> updateAddress(int id, AddressForm form) async =>
+      AddressDto.fromJson(
+        await _call('PATCH', '/addresses/$id', body: form.toJson()),
+      );
+
+  // Se era o selecionado, o servidor escolhe outro.
+  Future<void> deleteAddress(int id) => _call('DELETE', '/addresses/$id');
+
   // "Usar este endereço": vira o endereço de entrega no servidor.
   Future<AddressDto> selectAddress(int id) async =>
       AddressDto.fromJson(await _call('POST', '/addresses/$id/select'));
@@ -268,6 +286,26 @@ class RangoApi {
 
   Future<ProfileDto> me() async =>
       ProfileDto.fromJson(await _call('GET', '/me'));
+
+  Future<ProfileDto> updateProfile({
+    required String name,
+    required String email,
+    required String phone,
+  }) async => ProfileDto.fromJson(
+    await _call(
+      'PATCH',
+      '/me',
+      body: {'name': name, 'email': email, 'phone': phone},
+    ),
+  );
+
+  // Foto já recortada no aparelho, em JPEG (multipart, campo "file").
+  Future<ProfileDto> uploadAvatar(Uint8List jpeg) async => ProfileDto.fromJson(
+    await _call('PUT', '/me/avatar', body: _Upload(jpeg, 'avatar.jpg')),
+  );
+
+  Future<ProfileDto> removeAvatar() async =>
+      ProfileDto.fromJson(await _call('DELETE', '/me/avatar'));
 
   Future<SettingsDto> settings() async =>
       SettingsDto.fromJson(await _call('GET', '/me/settings'));
@@ -343,14 +381,30 @@ class RangoApi {
     bool auth,
     Object? body,
   ) async {
-    final request = http.Request(method, Uri.parse(_baseUrl + path));
+    final url = Uri.parse(_baseUrl + path);
+    // Montada a cada envio: a repetição depois de renovar o token precisa de uma nova.
+    final http.BaseRequest request;
+    if (body is _Upload) {
+      request = http.MultipartRequest(method, url)
+        ..files.add(
+          http.MultipartFile.fromBytes(
+            'file',
+            body.bytes,
+            // O servidor confere o tipo pelo conteúdo do arquivo.
+            filename: body.filename,
+          ),
+        );
+    } else {
+      final json = http.Request(method, url);
+      if (body != null) {
+        json.headers['Content-Type'] = 'application/json';
+        json.body = jsonEncode(body);
+      }
+      request = json;
+    }
     final token = _accessToken;
     if (auth && token != null) {
       request.headers['Authorization'] = 'Bearer $token';
-    }
-    if (body != null) {
-      request.headers['Content-Type'] = 'application/json';
-      request.body = jsonEncode(body);
     }
     try {
       return await http.Response.fromStream(
