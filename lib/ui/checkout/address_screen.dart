@@ -18,6 +18,8 @@ class AddressScreen extends StatefulWidget {
     required this.onBack,
     required this.onChoose,
     required this.onSave,
+    required this.onUpdate,
+    required this.onDelete,
     required this.onConfirm,
   });
 
@@ -27,6 +29,9 @@ class AddressScreen extends StatefulWidget {
   final VoidCallback onBack;
   final ValueChanged<int> onChoose;
   final SaveAddress onSave;
+  // Lápis do endereço: salvar as mudanças ou excluir.
+  final Future<Map<String, String>> Function(int id, AddressForm form) onUpdate;
+  final Future<bool> Function(int id) onDelete;
   // "Usar este endereço".
   final Future<bool> Function() onConfirm;
 
@@ -49,7 +54,11 @@ class _AddressScreenState extends State<AddressScreen> {
     for (final f in _fields) f.key: TextEditingController(),
   };
   var _formOpen = false;
+  // Endereço aberto pelo lápis; null = cadastro de um novo.
+  int? _editingId;
+  final _formKey = GlobalKey();
   var _saving = false;
+  var _deleting = false;
   var _confirming = false;
   var _errors = <String, String>{};
 
@@ -78,24 +87,69 @@ class _AddressScreenState extends State<AddressScreen> {
     if (errors.isNotEmpty) return;
 
     setState(() => _saving = true);
-    final serverErrors = await widget.onSave(
-      AddressForm(
-        cep: _text('cep'),
-        street: _text('street'),
-        complement: _text('complement'),
-        neighborhood: _text('neighborhood'),
-        city: _text('city'),
-      ),
+    final form = AddressForm(
+      cep: _text('cep'),
+      street: _text('street'),
+      complement: _text('complement'),
+      neighborhood: _text('neighborhood'),
+      city: _text('city'),
     );
+    final editingId = _editingId;
+    final serverErrors = editingId == null
+        ? await widget.onSave(form)
+        : await widget.onUpdate(editingId, form);
     if (!mounted) return;
     setState(() {
       _saving = false;
       _errors = serverErrors;
-      if (serverErrors.isEmpty) {
-        _formOpen = false;
-        for (final c in _controllers.values) {
-          c.clear();
-        }
+      if (serverErrors.isEmpty) _closeForm();
+    });
+  }
+
+  Future<void> _delete() async {
+    final id = _editingId;
+    if (id == null || _deleting) return;
+    setState(() => _deleting = true);
+    final deleted = await widget.onDelete(id);
+    if (!mounted) return;
+    setState(() {
+      _deleting = false;
+      if (deleted) _closeForm();
+    });
+  }
+
+  void _closeForm() {
+    _formOpen = false;
+    _editingId = null;
+    _errors = {};
+    for (final c in _controllers.values) {
+      c.clear();
+    }
+  }
+
+  // Lápis: o mesmo formulário do endereço novo, já preenchido.
+  void _edit(Address address) {
+    final form = address.form;
+    if (form == null) return;
+    setState(() {
+      _formOpen = true;
+      _editingId = address.id;
+      _errors = {};
+      _controllers['cep']!.text = form.cep;
+      _controllers['street']!.text = form.street;
+      _controllers['complement']!.text = form.complement;
+      _controllers['neighborhood']!.text = form.neighborhood;
+      _controllers['city']!.text = form.city;
+    });
+    // O formulário fica embaixo da lista: rola até ele.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final formContext = _formKey.currentContext;
+      if (formContext != null && formContext.mounted) {
+        Scrollable.ensureVisible(
+          formContext,
+          duration: const Duration(milliseconds: 250),
+          alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtEnd,
+        );
       }
     });
   }
@@ -129,14 +183,19 @@ class _AddressScreenState extends State<AddressScreen> {
                           address: address,
                           selected: address.id == widget.selectedId,
                           onTap: () => widget.onChoose(address.id),
+                          onEdit: () => _edit(address),
                         ),
                       ],
                       if (_formOpen) ...[
                         const SizedBox(height: 12),
-                        _NewAddressForm(
+                        _AddressForm(
+                          key: _formKey,
+                          editing: _editingId != null,
                           controllers: _controllers,
                           errors: _errors,
                           saving: _saving,
+                          deleting: _deleting,
+                          onDelete: _delete,
                           onChanged: (key) {
                             if (_errors.containsKey(key)) {
                               setState(
@@ -149,10 +208,12 @@ class _AddressScreenState extends State<AddressScreen> {
                       ],
                       const SizedBox(height: 12),
                       _AddButton(
-                        open: _formOpen,
+                        open: _formOpen && _editingId == null,
                         onTap: () => setState(() {
-                          _formOpen = !_formOpen;
-                          _errors = {};
+                          // Editando: troca pelo cadastro de um novo.
+                          final openNew = !_formOpen || _editingId != null;
+                          _closeForm();
+                          _formOpen = openNew;
                         }),
                       ),
                     ],
@@ -233,11 +294,13 @@ class _AddressRow extends StatelessWidget {
     required this.address,
     required this.selected,
     required this.onTap,
+    required this.onEdit,
   });
 
   final Address address;
   final bool selected;
   final VoidCallback onTap;
+  final VoidCallback onEdit;
 
   @override
   Widget build(BuildContext context) {
@@ -280,33 +343,42 @@ class _AddressRow extends StatelessWidget {
             ],
           ),
         ),
-        // Ícone do protótipo; editar endereço não faz parte desta feature.
-        ExcludeSemantics(
-          child: Icon(
-            Icons.edit_outlined,
-            size: 19,
-            color: colors.onSurfaceVariant,
-          ),
+        IconButton(
+          onPressed: onEdit,
+          tooltip: 'Editar ${address.label}',
+          icon: const Icon(Icons.edit_outlined, size: 19),
+          color: colors.onSurfaceVariant,
+          visualDensity: VisualDensity.compact,
+          padding: EdgeInsets.zero,
+          constraints: const BoxConstraints.tightFor(width: 32, height: 32),
         ),
       ],
     );
   }
 }
 
-class _NewAddressForm extends StatelessWidget {
-  const _NewAddressForm({
+// Cadastro de um endereço novo ou edição de um salvo.
+class _AddressForm extends StatelessWidget {
+  const _AddressForm({
+    super.key,
+    required this.editing,
     required this.controllers,
     required this.errors,
     required this.saving,
+    required this.deleting,
     required this.onChanged,
     required this.onSave,
+    required this.onDelete,
   });
 
+  final bool editing;
   final Map<String, TextEditingController> controllers;
   final Map<String, String> errors;
   final bool saving;
+  final bool deleting;
   final ValueChanged<String> onChanged;
   final VoidCallback onSave;
+  final VoidCallback onDelete;
 
   @override
   Widget build(BuildContext context) {
@@ -319,7 +391,7 @@ class _NewAddressForm extends StatelessWidget {
         spacing: 11,
         children: [
           Text(
-            'Novo endereço',
+            editing ? 'Editar endereço' : 'Novo endereço',
             style: TextStyle(
               color: colors.onSurface,
               fontSize: 13.5,
@@ -352,6 +424,26 @@ class _NewAddressForm extends StatelessWidget {
             ),
             child: Text(saving ? 'Salvando...' : 'Salvar endereço'),
           ),
+          if (editing)
+            OutlinedButton(
+              onPressed: deleting || saving ? null : onDelete,
+              style: OutlinedButton.styleFrom(
+                minimumSize: const Size.fromHeight(46),
+                foregroundColor: colors.error,
+                side: BorderSide(
+                  color: colors.error.withValues(alpha: 0.35),
+                  width: 1.5,
+                ),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(15),
+                ),
+                textStyle: const TextStyle(
+                  fontSize: 14,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              child: Text(deleting ? 'Excluindo...' : 'Excluir endereço'),
+            ),
         ],
       ),
     );

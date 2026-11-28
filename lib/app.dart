@@ -523,6 +523,8 @@ class _AppHomeState extends State<_AppHome> {
             onBack: _back,
             onChoose: _store.chooseAddress,
             onSave: _store.createAddress,
+            onUpdate: _store.updateAddress,
+            onDelete: _store.deleteAddress,
             onConfirm: _store.confirmAddress,
           ),
           Screen.payment => PaymentScreen(
