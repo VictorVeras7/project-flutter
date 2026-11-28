@@ -5,6 +5,8 @@ import 'data/product.dart';
 import 'data/profile.dart';
 import 'data/remote/rango_api.dart';
 import 'data/search.dart';
+import 'platform/camera.dart';
+import 'platform/local_notifications.dart';
 import 'rango_store.dart';
 import 'ui/cart/cart_screen.dart';
 import 'ui/checkout/address_screen.dart';
@@ -60,10 +62,13 @@ const _tabScreens = {
 };
 
 class RangoApp extends StatefulWidget {
-  const RangoApp({super.key, this.api});
+  const RangoApp({super.key, this.api, this.camera, this.notifications});
 
   // Os testes passam uma API com cliente falso; o app usa o back-end local.
   final RangoApi? api;
+  // Os testes passam câmera e notificações falsas; o app usa os plugins.
+  final AvatarCamera? camera;
+  final LocalNotifications? notifications;
 
   @override
   State<RangoApp> createState() => _RangoAppState();
@@ -71,7 +76,11 @@ class RangoApp extends StatefulWidget {
 
 // O store fica acima do MaterialApp para o tema escolhido valer no app todo.
 class _RangoAppState extends State<RangoApp> {
-  late final _store = RangoStore(widget.api ?? RangoApi());
+  late final _store = RangoStore(
+    widget.api ?? RangoApi(),
+    camera: widget.camera ?? DeviceCamera(),
+    notifications: widget.notifications ?? DeviceNotifications(),
+  );
 
   @override
   void dispose() {
