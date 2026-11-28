@@ -500,10 +500,10 @@ void main() {
       await pumpLoggedIn(tester);
 
       await openProfile(tester);
-      await tester.tap(find.text('Editar perfil').first);
+      await tester.tap(find.text('Notificações').first);
       await settle(tester);
       expect(
-        find.text('Editar perfil estará disponível em breve.'),
+        find.text('Notificações estará disponível em breve.'),
         findsOneWidget,
       );
 

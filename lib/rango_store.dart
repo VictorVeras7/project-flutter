@@ -11,6 +11,8 @@ import 'data/remote/api_models.dart';
 import 'data/remote/mappers.dart';
 import 'data/remote/rango_api.dart';
 import 'data/search.dart';
+import 'platform/camera.dart';
+import 'platform/local_notifications.dart';
 
 enum MessageKind { success, error, info }
 
@@ -20,9 +22,12 @@ typedef StoreMessage = ({String text, MessageKind kind});
 // Estado do app vindo do back-end e as ações que conversam com ele.
 // As telas recebem modelos simples; aqui ficam as chamadas e o tratamento de erro.
 class RangoStore extends ChangeNotifier {
-  RangoStore(this._api);
+  RangoStore(this._api, {required this.camera, required this.notifications});
 
   final RangoApi _api;
+  // Pontos de plataforma (plugins); os testes passam versões falsas.
+  final AvatarCamera camera;
+  final LocalNotifications notifications;
 
   var userName = '';
   String? address;
@@ -72,6 +77,8 @@ class RangoStore extends ChangeNotifier {
   List<Product>? favorites;
   // Perfil; null = ainda não carregou.
   Profile? profile;
+  // Enviando a foto nova.
+  var savingAvatar = false;
   // Tema do app. Fica num notifier próprio porque o MaterialApp, acima das
   // telas, escuta só ele.
   final themePreference = ValueNotifier(ThemePreference.light);
@@ -90,6 +97,8 @@ class RangoStore extends ChangeNotifier {
   static const trackingInterval = Duration(seconds: 5);
   Timer? _trackingTimer;
   String? _trackingCode;
+  // Em segundo plano o acompanhamento pausa: o Android corta a rede do app.
+  var _appVisible = true;
   String? _openedCode;
 
   String? _openProductId;
@@ -171,6 +180,7 @@ class RangoStore extends ChangeNotifier {
     suggestions = [];
     favorites = null;
     profile = null;
+    savingAvatar = false;
     notificationPrefs = NotificationPrefs.initial;
     // O tema fica: as boas-vindas continuam no tema que estava em uso.
   }
@@ -210,7 +220,7 @@ class RangoStore extends ChangeNotifier {
       _api.paymentMethods(),
       _api.unreadNotificationCount(),
     ).wait;
-    profile = me.toProfile();
+    _setProfile(me);
     _setSettings(settings);
     _setAddresses(addressList);
     paymentMethods = [for (final p in payments) p.toPaymentMethod()];
@@ -219,6 +229,81 @@ class RangoStore extends ChangeNotifier {
       selectedPaymentId = paymentMethods.first.id;
     }
     unreadNotifications = unread;
+  });
+
+  void _setProfile(ProfileDto dto) {
+    profile = dto.toProfile(_api.baseUrl);
+    // A saudação da Home acompanha o nome editado.
+    userName = dto.name;
+  }
+
+  // Editar perfil. Devolve os erros por campo; vazio = salvo.
+  Future<Map<String, String>> updateProfile({
+    required String name,
+    required String email,
+    required String phone,
+  }) async {
+    try {
+      _setProfile(
+        await _api.updateProfile(
+          name: name.trim(),
+          email: email.trim(),
+          phone: phone.trim(),
+        ),
+      );
+      _show('Perfil atualizado com sucesso.', MessageKind.success);
+      return const {};
+    } on ApiException catch (e) {
+      if (e.code == 'EMAIL_IN_USE') return {'email': e.message};
+      if (e.fields.isNotEmpty) return e.fields;
+      _show(e.message, MessageKind.error);
+      return {'': e.message};
+    } on Object catch (e) {
+      _show(_errorText(e), MessageKind.error);
+      return const {'': 'Algo deu errado. Tente novamente.'};
+    }
+  }
+
+  // "Tirar foto": câmera do aparelho e envio da foto já recortada.
+  // Cancelar a câmera não faz nada.
+  Future<void> takeAvatarPhoto() async {
+    void setSaving(bool value) {
+      savingAvatar = value;
+      notifyListeners();
+    }
+
+    final Uint8List? photo;
+    try {
+      // O carregamento aparece assim que a foto é tirada, já no recorte.
+      photo = await camera.takePhoto(onCaptured: () => setSaving(true));
+    } on CameraDeniedException {
+      _show('Permita o acesso à câmera para tirar a foto.', MessageKind.error);
+      return;
+    } on Object {
+      setSaving(false);
+      _show('Não foi possível usar a câmera.', MessageKind.error);
+      return;
+    }
+    if (photo == null) {
+      // Cancelou a câmera ou a foto não pôde ser lida.
+      if (savingAvatar) {
+        setSaving(false);
+        _show('Não foi possível usar a foto.', MessageKind.error);
+      }
+      return;
+    }
+    setSaving(true);
+    await _safely(() async {
+      _setProfile(await _api.uploadAvatar(photo!));
+      _show('Foto atualizada.', MessageKind.success);
+    });
+    savingAvatar = false;
+    notifyListeners();
+  }
+
+  Future<void> removeAvatar() => _safely(() async {
+    _setProfile(await _api.removeAvatar());
+    _show('Foto removida.', MessageKind.info);
   });
 
   // Troca na hora e volta ao anterior se o servidor recusar.
@@ -240,6 +325,8 @@ class RangoStore extends ChangeNotifier {
     final previous = notificationPrefs;
     notificationPrefs = previous.copyWith(topic, on);
     notifyListeners();
+    // Religou "Pedidos": pede a permissão do sistema, se ainda não houver.
+    if (topic == NotificationTopic.orders && on) _requestNotifications();
     try {
       await _api.updateSettings(notifications: {topic.name: on});
     } on Object catch (e) {
@@ -659,17 +746,7 @@ class RangoStore extends ChangeNotifier {
     await _safely(() async {
       final dto = await _api.selectAddress(id);
       address = dto.street;
-      addresses = [
-        for (final a in addresses)
-          Address(
-            id: a.id,
-            label: a.label,
-            street: a.street,
-            line: a.line,
-            cityLine: a.cityLine,
-            selected: a.id == id,
-          ),
-      ];
+      addresses = [for (final a in addresses) a.copyWith(selected: a.id == id)];
       saved = true;
       _show('Endereço atualizado.', MessageKind.success);
     });
@@ -703,6 +780,44 @@ class RangoStore extends ChangeNotifier {
     }
   }
 
+  // Lápis do endereço. Devolve os erros por campo; vazio quando salvou.
+  Future<Map<String, String>> updateAddress(int id, AddressForm form) async {
+    try {
+      final saved = (await _api.updateAddress(id, form)).toAddress();
+      addresses = [
+        for (final a in addresses)
+          a.id == id ? saved.copyWith(selected: a.selected) : a,
+      ];
+      // O cabeçalho da Home mostra a rua do endereço de entrega.
+      if (saved.selected) address = saved.street;
+      _show('Endereço atualizado.', MessageKind.success);
+      return const {};
+    } on ApiException catch (e) {
+      if (e.fields.isNotEmpty) return e.fields;
+      _show(e.message, MessageKind.error);
+      return {'': e.message};
+    } on Object catch (e) {
+      _show(_errorText(e), MessageKind.error);
+      return const {'': 'Algo deu errado. Tente novamente.'};
+    }
+  }
+
+  // Se o excluído era o de entrega, o servidor escolhe outro: recarrega a
+  // lista e a Home. Devolve true se excluiu.
+  Future<bool> deleteAddress(int id) async {
+    var deleted = false;
+    await _safely(() async {
+      await _api.deleteAddress(id);
+      final list = await _api.addresses();
+      if (selectedAddressId == id) selectedAddressId = null;
+      _setAddresses(list);
+      address = addresses.where((a) => a.selected).firstOrNull?.street;
+      deleted = true;
+      _show('Endereço removido.', MessageKind.info);
+    });
+    return deleted;
+  }
+
   // Confirma o pedido. Devolve true se o pedido foi criado.
   Future<bool> placeOrder() async {
     final addressId = selectedAddressId;
@@ -731,6 +846,8 @@ class RangoStore extends ChangeNotifier {
       orders.remove(OrderGroup.live);
       placed = true;
     });
+    // Primeiro pedido: pede a permissão para avisar as próximas etapas.
+    if (placed && notificationPrefs.orders) _requestNotifications();
     placingOrder = false;
     notifyListeners();
     return placed;
@@ -782,6 +899,12 @@ class RangoStore extends ChangeNotifier {
     notifyListeners();
     final ok = await _refreshTracked(showErrors: true);
     if (!ok || _trackingCode != code) return;
+    _startTrackingTimer();
+  }
+
+  void _startTrackingTimer() {
+    _trackingTimer?.cancel();
+    if (!_appVisible) return;
     _trackingTimer = Timer.periodic(
       trackingInterval,
       (_) => _refreshTracked(showErrors: false),
@@ -794,14 +917,52 @@ class RangoStore extends ChangeNotifier {
     _trackingCode = null;
   }
 
+  // App em segundo plano: pausa o acompanhamento (sem rede, cada consulta
+  // falharia). Ao voltar, busca na hora, já com a notificação da etapa nova.
+  Future<void> setAppVisible(bool visible) async {
+    if (visible == _appVisible) return;
+    _appVisible = visible;
+    if (!visible) {
+      _trackingTimer?.cancel();
+      _trackingTimer = null;
+      return;
+    }
+    final code = _trackingCode;
+    if (code == null || !(trackedOrder?.isLive ?? true)) return;
+    final live = await _refreshTracked(showErrors: false);
+    if (live && _trackingCode == code && _appVisible) _startTrackingTimer();
+  }
+
+  // Etapa nova do pedido acompanhado: notificação do sistema, se "Pedidos"
+  // estiver ligado. A primeira leitura não avisa (é a etapa que já estava).
+  void _notifyStep(OrderDetail? previous, OrderDetail current) {
+    if (previous == null || previous.code != current.code) return;
+    if (current.step <= previous.step || !notificationPrefs.orders) return;
+    final id = int.tryParse(current.code.replaceAll(RegExp(r'\D'), '')) ?? 0;
+    // Falha da notificação não atrapalha o acompanhamento.
+    notifications
+        .show(
+          id,
+          current.summary.statusLabel,
+          '${current.hint} · ${current.code}',
+        )
+        .catchError((Object _) {});
+  }
+
+  void _requestNotifications() {
+    notifications.requestPermission().catchError((Object _) {});
+  }
+
   Future<bool> _refreshTracked({required bool showErrors}) async {
     final code = _trackingCode;
     if (code == null) return false;
     try {
       final detail = (await _api.order(code)).toDetail();
       if (_trackingCode != code) return false;
-      final wasLive = trackedOrder?.isLive ?? true;
+      final previous = trackedOrder;
+      final wasLive = previous?.isLive ?? true;
       trackedOrder = detail;
+      _notifyStep(previous, detail);
       if (!detail.isLive) {
         _trackingTimer?.cancel();
         // Terminou durante o acompanhamento: as listas mudaram.

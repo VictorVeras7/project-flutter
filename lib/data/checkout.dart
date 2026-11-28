@@ -8,6 +8,7 @@ class Address {
     required this.line,
     required this.cityLine,
     required this.selected,
+    this.form,
   });
 
   final int id;
@@ -21,6 +22,18 @@ class Address {
   final String cityLine;
   // Endereço de entrega atual no servidor.
   final bool selected;
+  // Campos separados, para preencher o formulário de edição.
+  final AddressForm? form;
+
+  Address copyWith({required bool selected}) => Address(
+    id: id,
+    label: label,
+    street: street,
+    line: line,
+    cityLine: cityLine,
+    selected: selected,
+    form: form,
+  );
 }
 
 // Campos da tela "Novo endereço".
@@ -38,6 +51,15 @@ class AddressForm {
   final String complement;
   final String neighborhood;
   final String city;
+
+  // Corpo do PATCH /addresses/:id; complemento vazio apaga o anterior.
+  Map<String, Object?> toJson() => {
+    'cep': cep,
+    'street': street,
+    'complement': complement.isEmpty ? null : complement,
+    'neighborhood': neighborhood,
+    'city': city,
+  };
 }
 
 enum PaymentType {

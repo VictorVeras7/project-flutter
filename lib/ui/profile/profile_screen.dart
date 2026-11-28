@@ -4,6 +4,7 @@ import '../../data/profile.dart';
 import '../checkout/checkout_components.dart';
 import '../settings/settings_components.dart';
 import '../theme/rango_theme.dart';
+import 'profile_avatar.dart';
 
 // Perfil: dados da conta e atalhos para as outras telas.
 class ProfileScreen extends StatefulWidget {
@@ -187,23 +188,11 @@ class _Header extends StatelessWidget {
               Row(
                 spacing: 14,
                 children: [
-                  Container(
-                    width: 66,
-                    height: 66,
-                    alignment: Alignment.center,
-                    decoration: BoxDecoration(
-                      color: RangoPalette.of(context).soft,
-                      borderRadius: BorderRadius.circular(22),
-                      border: Border.all(color: colors.outline),
-                    ),
-                    child: Text(
-                      profile.initials,
-                      style: TextStyle(
-                        color: colors.primary,
-                        fontSize: 21,
-                        fontWeight: FontWeight.w800,
-                      ),
-                    ),
+                  ProfileAvatar(
+                    profile: profile,
+                    size: 66,
+                    radius: 22,
+                    fontSize: 21,
                   ),
                   Expanded(
                     child: Column(

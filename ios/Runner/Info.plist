@@ -71,5 +71,7 @@
 		<key>NSAllowsLocalNetworking</key>
 		<true/>
 	</dict>
+	<key>NSCameraUsageDescription</key>
+	<string>O Rango usa a câmera para tirar a sua foto de perfil.</string>
 </dict>
 </plist>

@@ -126,6 +126,8 @@ void main() {
     onBack: () {},
     onChoose: (_) {},
     onSave: onSave ?? (_) async => const {},
+    onUpdate: (_, _) async => const {},
+    onDelete: (_) async => true,
     onConfirm: () async => true,
   );
 
