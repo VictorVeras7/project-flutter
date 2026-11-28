@@ -110,6 +110,14 @@ class FakeBackend {
   var unreadCount = 12;
   // Refresh tokens revogados em POST /auth/logout.
   final loggedOut = <String>[];
+  // Perfil da usuária demo, como no seed.
+  var name = 'Marina Alves';
+  var email = 'marina.alves@email.com';
+  var phone = '(11) 98876-4410';
+  String? avatarPath;
+  // Corpos dos PATCH /me e as fotos recebidas em PUT /me/avatar.
+  final profilePatches = <Map<String, Object?>>[];
+  final avatarUploads = <List<int>>[];
 
   int get cartCount => cart.fold(0, (sum, line) => sum + line.quantity);
 
@@ -271,7 +279,10 @@ class FakeBackend {
   Future<http.Response> _handle(http.Request request) async {
     final path = request.url.path;
     requests.add('${request.method} $path');
-    final body = request.body.isEmpty
+    // A foto chega em multipart; o resto, em JSON.
+    final multipart =
+        request.headers['content-type']?.startsWith('multipart/') ?? false;
+    final body = request.bodyBytes.isEmpty || multipart
         ? const <String, Object?>{}
         : jsonDecode(request.body) as Map<String, Object?>;
 
@@ -302,7 +313,7 @@ class FakeBackend {
           return _error(401, 'INVALID_TOKEN', 'Token inválido.');
         }
         return _json({
-          'user': {'name': 'Marina Alves'},
+          'user': {'name': name},
           'selectedAddress': {
             'street': addresses.firstWhere(
               (a) => a['id'] == selectedAddressId,
@@ -333,13 +344,33 @@ class FakeBackend {
           'meta': {'total': list.length},
         });
       case ('GET', '/me'):
-        return _json({
-          'id': 1,
-          'name': 'Marina Alves',
-          'email': 'marina.alves@email.com',
-          'phone': '(11) 98876-4410',
-          'avatarUrl': null,
-        });
+        return _me();
+      case ('PATCH', '/me'):
+        profilePatches.add(body);
+        if (body['email'] == 'usado@email.com') {
+          return _error(
+            409,
+            'EMAIL_IN_USE',
+            'Este e-mail já está cadastrado.',
+            {'email': 'Este e-mail já está cadastrado.'},
+          );
+        }
+        if (body['name'] case final String value) name = value;
+        if (body['email'] case final String value) email = value;
+        if (body['phone'] case final String value) phone = value;
+        return _me();
+      case ('PUT', '/me/avatar'):
+        final bytes = _uploadedFile(request);
+        // O servidor confere o tipo pelo conteúdo (JPEG começa com FF D8 FF).
+        if (bytes.length < 3 || bytes[0] != 0xFF || bytes[1] != 0xD8) {
+          return _error(415, 'UNSUPPORTED_IMAGE', 'Envie uma imagem JPG.');
+        }
+        avatarUploads.add(bytes);
+        avatarPath = '/uploads/avatars/1-${avatarUploads.length}.jpg';
+        return _me();
+      case ('DELETE', '/me/avatar'):
+        avatarPath = null;
+        return _me();
       case ('GET', '/me/settings'):
         return _settings();
       case ('PATCH', '/me/settings'):
@@ -511,6 +542,37 @@ class FakeBackend {
       final id = int.parse(path.split('/')[2]);
       selectedAddressId = id;
       return _json(_addressList().firstWhere((a) => a['id'] == id));
+    }
+    if (path.startsWith('/addresses/')) {
+      final id = int.parse(path.split('/')[2]);
+      final index = addresses.indexWhere((a) => a['id'] == id);
+      if (index < 0) {
+        return _error(404, 'NOT_FOUND', 'Endereço não encontrado.');
+      }
+      if (request.method == 'DELETE') {
+        addresses.removeAt(index);
+        // Era o de entrega: o mais recente passa a ser o selecionado.
+        if (selectedAddressId == id && addresses.isNotEmpty) {
+          selectedAddressId = addresses.last['id'] as int;
+        }
+        return http.Response('', 204);
+      }
+      final current = {...addresses[index], ...body};
+      if ((current['cep'] as String).replaceAll(RegExp(r'\D'), '').length !=
+          8) {
+        return _error(400, 'VALIDATION_ERROR', 'Dados inválidos.', {
+          'cep': 'CEP inválido.',
+        });
+      }
+      addresses[index] = _address(
+        id,
+        current['label'] as String,
+        current['street'] as String,
+        current['complement'] as String?,
+        current['neighborhood'] as String,
+        current['city'] as String,
+      )..['cep'] = current['cep'];
+      return _json(_addressList()[index]);
     }
     if (path.startsWith('/cart/items/')) {
       final id = int.parse(path.split('/').last);
@@ -688,6 +750,35 @@ class FakeBackend {
 
   http.Response _settings() =>
       _json({'theme': theme, 'notifications': notifications});
+
+  http.Response _me() => _json({
+    'id': 1,
+    'name': name,
+    'email': email,
+    'phone': phone,
+    'avatarUrl': avatarPath,
+  });
+
+  // Bytes do campo "file" do multipart (o corpo entre os cabeçalhos da parte
+  // e o delimitador final).
+  static List<int> _uploadedFile(http.Request request) {
+    final bytes = request.bodyBytes;
+    const separator = [13, 10, 13, 10];
+    var start = -1;
+    for (var i = 0; i + 4 <= bytes.length; i++) {
+      if (bytes[i] == 13 &&
+          bytes[i + 1] == 10 &&
+          bytes[i + 2] == 13 &&
+          bytes[i + 3] == 10) {
+        start = i + separator.length;
+        break;
+      }
+    }
+    if (start < 0) return const [];
+    final boundary = request.headers['content-type']!.split('boundary=').last;
+    final end = bytes.length - '\r\n--$boundary--\r\n'.length;
+    return bytes.sublist(start, end);
+  }
 
   http.Response _session({String name = 'Marina Alves'}) => _json({
     'accessToken': 'access-1',
