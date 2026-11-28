@@ -34,8 +34,12 @@ android {
 
     buildTypes {
         release {
-            // TODO: Add your own signing config for the release build.
-            // Signing with the debug keys for now, so `flutter run --release` works.
+            // Medição do TCC: R8 e recursos não usados removidos, como no KMP.
+            // O plugin do Flutter já liga os dois no release; aqui fica explícito.
+            isMinifyEnabled = true
+            isShrinkResources = true
+            // Assinado com a chave de debug só para instalar e medir (mesmo
+            // padrão do KMP).
             signingConfig = signingConfigs.getByName("debug")
         }
     }
