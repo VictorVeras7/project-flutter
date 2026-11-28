@@ -22,6 +22,7 @@ import 'ui/favorites/favorites_screen.dart';
 import 'ui/home/home_screen.dart';
 import 'ui/login/login_screen.dart';
 import 'ui/product/product_screen.dart';
+import 'ui/profile/edit_profile_screen.dart';
 import 'ui/profile/profile_screen.dart';
 import 'ui/search/search_screen.dart';
 import 'ui/settings/settings_screen.dart';
@@ -47,6 +48,7 @@ enum Screen {
   search,
   favorites,
   profile,
+  editProfile,
   settings,
   themeSettings,
   notificationSettings,
@@ -81,9 +83,21 @@ class _RangoAppState extends State<RangoApp> {
     camera: widget.camera ?? DeviceCamera(),
     notifications: widget.notifications ?? DeviceNotifications(),
   );
+  late final AppLifecycleListener _lifecycle;
+
+  @override
+  void initState() {
+    super.initState();
+    // Acompanhamento do pedido só com o app visível.
+    _lifecycle = AppLifecycleListener(
+      onShow: () => _store.setAppVisible(true),
+      onHide: () => _store.setAppVisible(false),
+    );
+  }
 
   @override
   void dispose() {
+    _lifecycle.dispose();
     _store.dispose();
     super.dispose();
   }
@@ -170,6 +184,12 @@ class _AppHomeState extends State<_AppHome> {
   Future<void> _signOut(Future<void> Function() action) async {
     await action();
     _reset([Screen.welcome]);
+  }
+
+  // Pelo Perfil ("Editar perfil", botão e linha) ou por "Dados pessoais".
+  void _openEditProfile() {
+    _open(Screen.editProfile);
+    if (_store.profile == null) _store.loadProfile();
   }
 
   void _openPayments() {
@@ -430,7 +450,7 @@ class _AppHomeState extends State<_AppHome> {
             theme: _store.themePreference.value,
             onLoad: _store.loadProfile,
             onOpenNotifications: () => _comingSoon('Notificações'),
-            onEditProfile: () => _comingSoon('Editar perfil'),
+            onEditProfile: _openEditProfile,
             onAddresses: _openAddress,
             onPayments: _openPayments,
             onSettings: () => _open(Screen.settings),
@@ -442,6 +462,17 @@ class _AppHomeState extends State<_AppHome> {
             ),
             onLogout: () => _signOut(_store.logout),
           ),
+          Screen.editProfile => switch (_store.profile) {
+            final profile? => EditProfileScreen(
+              profile: profile,
+              savingPhoto: _store.savingAvatar,
+              onBack: _back,
+              onSave: _store.updateProfile,
+              onTakePhoto: _store.takeAvatarPhoto,
+              onRemovePhoto: _store.removeAvatar,
+            ),
+            null => const _Splash(),
+          },
           Screen.settings => SettingsScreen(
             theme: _store.themePreference.value,
             onBack: _back,
@@ -452,7 +483,7 @@ class _AppHomeState extends State<_AppHome> {
               'Por enquanto, o app está disponível apenas em português.',
               kind: RangoToastKind.info,
             ),
-            onPersonalData: () => _comingSoon('Editar perfil'),
+            onPersonalData: _openEditProfile,
             onAddresses: _openAddress,
             onPayments: _openPayments,
             onSync: _store.syncNow,
