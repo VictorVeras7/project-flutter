@@ -84,6 +84,13 @@ class RangoStore extends ChangeNotifier {
   final themePreference = ValueNotifier(ThemePreference.light);
   var notificationPrefs = NotificationPrefs.initial;
   StoreMessage? message;
+  // Sem rede: a Home e o carrinho vêm das cópias locais, com a faixa
+  // "Você está offline". O app tenta de novo a cada 10 s, só com o app visível.
+  var offline = false;
+  // A conexão voltou: o App recarrega a tela aberta, que offline não buscou.
+  VoidCallback onReconnect = () {};
+  static const offlineRetry = Duration(seconds: 10);
+  Timer? _retryTimer;
   // Quantos avisos de erro já apareceram ("Sincronizar agora" só confirma
   // se nenhum apareceu durante a sincronização).
   var _errorCount = 0;
@@ -143,6 +150,7 @@ class RangoStore extends ChangeNotifier {
   }
 
   void _clear() {
+    _setOffline(false);
     userName = '';
     address = null;
     cartCount = 0;
@@ -188,6 +196,7 @@ class RangoStore extends ChangeNotifier {
   @override
   void dispose() {
     _trackingTimer?.cancel();
+    _retryTimer?.cancel();
     _searchTimer?.cancel();
     themePreference.dispose();
     super.dispose();
@@ -212,24 +221,28 @@ class RangoStore extends ChangeNotifier {
   }
 
   // Dados da conta, configurações e as contagens das dicas, em paralelo.
-  Future<void> loadProfile() => _safely(() async {
-    final (me, settings, addressList, payments, unread) = await (
-      _api.me(),
-      _api.settings(),
-      _api.addresses(),
-      _api.paymentMethods(),
-      _api.unreadNotificationCount(),
-    ).wait;
-    _setProfile(me);
-    _setSettings(settings);
-    _setAddresses(addressList);
-    paymentMethods = [for (final p in payments) p.toPaymentMethod()];
-    // Pagamento aberto pelo Perfil mostra a mesma escolha do checkout.
-    if (selectedPayment == null && paymentMethods.isNotEmpty) {
-      selectedPaymentId = paymentMethods.first.id;
-    }
-    unreadNotifications = unread;
-  });
+  // Offline não busca: a faixa já avisa (vale para as cargas das abas).
+  Future<void> loadProfile() async {
+    if (offline) return;
+    await _safely(() async {
+      final (me, settings, addressList, payments, unread) = await (
+        _api.me(),
+        _api.settings(),
+        _api.addresses(),
+        _api.paymentMethods(),
+        _api.unreadNotificationCount(),
+      ).wait;
+      _setProfile(me);
+      _setSettings(settings);
+      _setAddresses(addressList);
+      paymentMethods = [for (final p in payments) p.toPaymentMethod()];
+      // Pagamento aberto pelo Perfil mostra a mesma escolha do checkout.
+      if (selectedPayment == null && paymentMethods.isNotEmpty) {
+        selectedPaymentId = paymentMethods.first.id;
+      }
+      unreadNotifications = unread;
+    });
+  }
 
   void _setProfile(ProfileDto dto) {
     profile = dto.toProfile(_api.baseUrl);
@@ -335,10 +348,19 @@ class RangoStore extends ChangeNotifier {
     }
   }
 
-  // "Sincronizar agora": busca de novo o que aparece nas telas.
+  // "Sincronizar agora": busca de novo o que aparece nas telas. Sem rede,
+  // continua com as cópias locais.
   Future<void> syncNow() async {
     final errors = _errorCount;
-    await Future.wait([loadHome(), loadNavBadges(), loadCart(), loadProfile()]);
+    await loadHome();
+    if (offline) {
+      _show(
+        'Sem conexão. Exibindo dados salvos no aparelho.',
+        MessageKind.info,
+      );
+      return;
+    }
+    await Future.wait([loadNavBadges(), loadCart(), loadProfile()]);
     if (_errorCount == errors) {
       _show('Dados sincronizados.', MessageKind.success);
     }
@@ -351,8 +373,9 @@ class RangoStore extends ChangeNotifier {
     _show(text, MessageKind.info);
   }
 
-  // "Limpar dados locais": o que fica no aparelho é a sessão (carrinho e
-  // favoritos ficam no servidor). Sai da conta e o tema volta ao padrão.
+  // "Limpar dados locais": o que fica no aparelho é a sessão e as cópias do
+  // catálogo e do carrinho. Sai da conta (que apaga tudo isso) e o tema volta
+  // ao padrão.
   Future<void> clearLocalData() async {
     themePreference.value = ThemePreference.light;
     await logout(text: 'Dados locais apagados.');
@@ -360,28 +383,78 @@ class RangoStore extends ChangeNotifier {
 
   // Home
 
+  // Primeiro as cópias locais (abertura do app); a resposta do servidor
+  // substitui quando chegar. Com cópia na tela, não mostra o carregamento.
   Future<void> loadHome() async {
-    homeLoading = true;
+    if (sections.isEmpty) await _showCachedData();
+    homeLoading = sections.isEmpty;
     notifyListeners();
-    try {
-      final home = await _api.home();
-      userName = home.userName;
-      address = home.address;
-      cartCount = home.cartItemCount;
-      unreadNotifications = home.unreadNotifications;
-      _categorySlugs = {for (final c in home.categories) c.name: c.slug};
-      categories = [allCategories, ..._categorySlugs.keys];
-      sections = {
-        for (final section in home.sections)
-          ?ProductTag.fromApi(section.key): _products(section.products),
-      };
-    } on ApiException catch (e) {
-      _show(e.message, MessageKind.error);
-    } on Object {
-      _show('Algo deu errado. Tente novamente.', MessageKind.error);
-    }
+    await _fetchHome(quiet: false);
     homeLoading = false;
     notifyListeners();
+  }
+
+  // Devolve true se o servidor respondeu.
+  Future<bool> _fetchHome({required bool quiet}) async {
+    try {
+      _applyHome(await _api.home());
+      _setOffline(false);
+      return true;
+    } on ApiException catch (e) {
+      // Sem rede e com dados na tela: fica com eles e mostra a faixa, sem aviso.
+      if (e.code == networkError && sections.isNotEmpty) {
+        _setOffline(true);
+      } else if (!quiet) {
+        _show(e.message, MessageKind.error);
+      }
+    } on Object {
+      if (!quiet) _show('Algo deu errado. Tente novamente.', MessageKind.error);
+    }
+    return false;
+  }
+
+  void _applyHome(HomeDto home) {
+    userName = home.userName;
+    address = home.address;
+    cartCount = home.cartItemCount;
+    unreadNotifications = home.unreadNotifications;
+    _categorySlugs = {for (final c in home.categories) c.name: c.slug};
+    categories = [allCategories, ..._categorySlugs.keys];
+    sections = {
+      for (final section in home.sections)
+        ?ProductTag.fromApi(section.key): _products(section.products),
+    };
+  }
+
+  // Catálogo e carrinho salvos no aparelho. O carrinho vem depois porque cada
+  // resposta do carrinho é mais nova que a Home salva.
+  Future<void> _showCachedData() async {
+    final (home, cartDto) = await (_api.cachedHome(), _api.cachedCart()).wait;
+    if (home != null && sections.isEmpty) _applyHome(home);
+    if (cartDto != null && cart.isEmpty) _setCart(cartDto);
+  }
+
+  void _setOffline(bool value) {
+    offline = value;
+    _retryTimer?.cancel();
+    _retryTimer = value && _appVisible
+        ? Timer(offlineRetry, retryConnection)
+        : null;
+  }
+
+  // Offline: tenta falar com o servidor de novo. Sem rede, continua com as
+  // cópias, sem aviso; com rede, a faixa some e o resto é atualizado.
+  Future<void> retryConnection() async {
+    if (!offline) return;
+    final online = await _fetchHome(quiet: true);
+    notifyListeners();
+    if (online) {
+      onReconnect();
+      await Future.wait([loadNavBadges(), loadCart(), loadSettings()]);
+    } else if (offline) {
+      // Erro que não é de rede também não para as tentativas.
+      _setOffline(true);
+    }
   }
 
   // Chips da Home: busca os produtos da categoria ("Todos" já vem da Home).
@@ -421,9 +494,10 @@ class RangoStore extends ChangeNotifier {
   // Favoritos
 
   // Lista da aba e o número da barra; a ordem é a do servidor.
-  Future<void> loadFavorites() => _safely(() async {
-    _setFavorites(await _api.favorites());
-  });
+  Future<void> loadFavorites() async {
+    if (offline) return;
+    await _safely(() async => _setFavorites(await _api.favorites()));
+  }
 
   void _setFavorites(FavoriteListDto list) {
     final products = [for (final dto in list.data) dto.toProduct()];
@@ -450,6 +524,7 @@ class RangoStore extends ChangeNotifier {
     if (!searchIdle && (filters != null || searchResults == null)) {
       unawaited(_runSearch());
     }
+    if (offline) return;
     await _safely(() async {
       final (recent, names) = await (
         _api.recentSearches(),
@@ -603,6 +678,8 @@ class RangoStore extends ChangeNotifier {
   // Carrinho
 
   Future<void> loadCart() async {
+    // Offline fica a cópia local, que já está na tela.
+    if (offline) return;
     // Mostra o carregamento só na primeira vez; depois atualiza por baixo.
     cartLoading = cart.isEmpty && cartCount > 0;
     notifyListeners();
@@ -858,6 +935,7 @@ class RangoStore extends ChangeNotifier {
   // Pedidos em andamento e favoritos. Falha aqui não merece aviso:
   // os badges só somem até a próxima carga.
   Future<void> loadNavBadges() async {
+    if (offline) return;
     try {
       final (live, favorites) = await (
         _api.orders(OrderGroup.live.apiKey, pageSize: 1),
@@ -880,16 +958,19 @@ class RangoStore extends ChangeNotifier {
     loadOrders(group);
   }
 
-  Future<void> loadOrders(OrderGroup group) => _safely(() async {
-    final list = await _api.orders(group.apiKey);
-    orders[group] = [for (final o in list.data) o.toSummary()];
-    if (group == OrderGroup.live) {
-      liveOrderCount = list.total;
-    } else {
-      // Um pedido pode ter sido entregue desde a última conta do badge.
-      unawaited(loadNavBadges());
-    }
-  });
+  Future<void> loadOrders(OrderGroup group) async {
+    if (offline) return;
+    await _safely(() async {
+      final list = await _api.orders(group.apiKey);
+      orders[group] = [for (final o in list.data) o.toSummary()];
+      if (group == OrderGroup.live) {
+        liveOrderCount = list.total;
+      } else {
+        // Um pedido pode ter sido entregue desde a última conta do badge.
+        unawaited(loadNavBadges());
+      }
+    });
+  }
 
   // Acompanhamento: busca agora e a cada 5 s, até o pedido terminar.
   Future<void> startTracking(String code) async {
@@ -917,16 +998,20 @@ class RangoStore extends ChangeNotifier {
     _trackingCode = null;
   }
 
-  // App em segundo plano: pausa o acompanhamento (sem rede, cada consulta
-  // falharia). Ao voltar, busca na hora, já com a notificação da etapa nova.
+  // App em segundo plano: pausa o acompanhamento e as tentativas de
+  // reconectar (sem rede, cada consulta falharia). Ao voltar, busca na hora,
+  // já com a notificação da etapa nova.
   Future<void> setAppVisible(bool visible) async {
     if (visible == _appVisible) return;
     _appVisible = visible;
     if (!visible) {
       _trackingTimer?.cancel();
       _trackingTimer = null;
+      _retryTimer?.cancel();
+      _retryTimer = null;
       return;
     }
+    if (offline) unawaited(retryConnection());
     final code = _trackingCode;
     if (code == null || !(trackedOrder?.isLive ?? true)) return;
     final live = await _refreshTracked(showErrors: false);
