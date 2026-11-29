@@ -144,7 +144,7 @@ class SettingsScreen extends StatelessWidget {
             SettingsRow(
               icon: Icons.delete_sweep_outlined,
               label: 'Limpar dados locais',
-              hint: 'sessão salva neste aparelho',
+              hint: 'catálogo, carrinho e sessão salvos',
               danger: true,
               onTap: onClearData,
             ),

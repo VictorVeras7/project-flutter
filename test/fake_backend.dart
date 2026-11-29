@@ -89,6 +89,8 @@ class FakeBackend {
   FakeBackend({this.homeDelay = Duration.zero});
 
   final Duration homeDelay;
+  // Sem rede: toda requisição falha antes de chegar ao servidor.
+  var offline = false;
   final requests = <String>[];
   // Parâmetros de cada GET /products (busca e categorias).
   final productQueries = <Map<String, String>>[];
@@ -277,6 +279,8 @@ class FakeBackend {
       RangoApi(client: MockClient(_handle), baseUrl: 'http://api');
 
   Future<http.Response> _handle(http.Request request) async {
+    // Sem rede: a requisição nem chega ao servidor.
+    if (offline) throw http.ClientException('Sem rede', request.url);
     final path = request.url.path;
     requests.add('${request.method} $path');
     // A foto chega em multipart; o resto, em JSON.

@@ -7,6 +7,7 @@ import 'package:http/http.dart' as http;
 import '../checkout.dart';
 import '../search.dart';
 import 'api_models.dart';
+import 'local_cache.dart';
 import 'platform.dart';
 
 // Erro da API já com a mensagem para exibir. `fields` traz erros por campo do formulário.
@@ -44,13 +45,19 @@ class _Upload {
 }
 
 class RangoApi {
-  RangoApi({http.Client? client, SessionStorage? storage, String? baseUrl})
-    : _client = client ?? http.Client(),
-      _storage = storage ?? SessionStorage(),
-      _baseUrl = baseUrl ?? apiBaseUrl;
+  RangoApi({
+    http.Client? client,
+    SessionStorage? storage,
+    LocalCache? cache,
+    String? baseUrl,
+  }) : _client = client ?? http.Client(),
+       _storage = storage ?? const SessionStorage(),
+       _cache = cache ?? const LocalCache(),
+       _baseUrl = baseUrl ?? apiBaseUrl;
 
   final http.Client _client;
   final SessionStorage _storage;
+  final LocalCache _cache;
   final String _baseUrl;
 
   String? _accessToken;
@@ -65,6 +72,8 @@ class RangoApi {
   // Sessão
 
   Future<String> login(String email, String password, bool keepSignedIn) async {
+    // Cópias de outra conta (app fechado sem sair) não aparecem para esta.
+    await _cache.clear();
     final session = SessionDto.fromJson(
       await _call(
         'POST',
@@ -82,6 +91,7 @@ class RangoApi {
   }
 
   Future<String> register(RegisterRequest request) async {
+    await _cache.clear();
     final session = SessionDto.fromJson(
       await _call(
         'POST',
@@ -110,7 +120,18 @@ class RangoApi {
 
   // Catálogo
 
-  Future<HomeDto> home() async => HomeDto.fromJson(await _call('GET', '/home'));
+  // Cada Home carregada vira a cópia local.
+  Future<HomeDto> home() async {
+    final json = await _call('GET', '/home') as Json;
+    final home = HomeDto.fromJson(json);
+    await _cache.saveHome(json);
+    return home;
+  }
+
+  // Cópias locais para abrir sem rede; null = sem cópia.
+  Future<HomeDto?> cachedHome() => _cache.home();
+
+  Future<CartDto?> cachedCart() => _cache.cart();
 
   Future<List<ProductDto>> products(String categorySlug) async =>
       ProductListDto.fromJson(
@@ -160,9 +181,10 @@ class RangoApi {
 
   Future<void> clearRecentSearches() => _call('DELETE', '/search/recent');
 
-  // Carrinho: toda chamada devolve o carrinho completo atualizado.
+  // Carrinho: toda chamada devolve o carrinho completo atualizado, que vira a
+  // cópia local.
 
-  Future<CartDto> cart() async => CartDto.fromJson(await _call('GET', '/cart'));
+  Future<CartDto> cart() async => _cart(await _call('GET', '/cart'));
 
   // Mesmo produto com os mesmos adicionais soma na linha existente.
   Future<CartDto> addToCart(
@@ -170,7 +192,7 @@ class RangoApi {
     int quantity = 1,
     List<String> addonIds = const [],
     String notes = '',
-  }) async => CartDto.fromJson(
+  }) async => _cart(
     await _call(
       'POST',
       '/cart/items',
@@ -183,24 +205,23 @@ class RangoApi {
     ),
   );
 
-  Future<CartDto> setCartQuantity(int itemId, int quantity) async =>
-      CartDto.fromJson(
-        await _call(
-          'PATCH',
-          '/cart/items/$itemId',
-          body: {'quantity': quantity},
-        ),
-      );
+  Future<CartDto> setCartQuantity(int itemId, int quantity) async => _cart(
+    await _call('PATCH', '/cart/items/$itemId', body: {'quantity': quantity}),
+  );
 
   Future<CartDto> removeCartItem(int itemId) async =>
-      CartDto.fromJson(await _call('DELETE', '/cart/items/$itemId'));
+      _cart(await _call('DELETE', '/cart/items/$itemId'));
 
-  Future<CartDto> clearCart() async =>
-      CartDto.fromJson(await _call('DELETE', '/cart'));
+  Future<CartDto> clearCart() async => _cart(await _call('DELETE', '/cart'));
 
-  Future<CartDto> applyCoupon(String code) async => CartDto.fromJson(
-    await _call('PUT', '/cart/coupon', body: {'code': code}),
-  );
+  Future<CartDto> applyCoupon(String code) async =>
+      _cart(await _call('PUT', '/cart/coupon', body: {'code': code}));
+
+  Future<CartDto> _cart(Object? json) async {
+    final cart = CartDto.fromJson(json as Json);
+    await _cache.saveCart(json);
+    return cart;
+  }
 
   // Checkout
 
@@ -255,13 +276,17 @@ class RangoApi {
   Future<OrderDetailDto> placeOrder({
     required int addressId,
     required int paymentMethodId,
-  }) async => OrderDetailDto.fromJson(
-    await _call(
-      'POST',
-      '/orders',
-      body: {'addressId': addressId, 'paymentMethodId': paymentMethodId},
-    ),
-  );
+  }) async {
+    final order = OrderDetailDto.fromJson(
+      await _call(
+        'POST',
+        '/orders',
+        body: {'addressId': addressId, 'paymentMethodId': paymentMethodId},
+      ),
+    );
+    await _cache.saveCart(null);
+    return order;
+  }
 
   // Pedidos
 
@@ -276,8 +301,12 @@ class RangoApi {
       OrderDetailDto.fromJson(await _call('GET', '/orders/$code'));
 
   // Substitui o carrinho pelos itens do pedido, com os preços atuais.
-  Future<ReorderDto> reorder(String code) async =>
-      ReorderDto.fromJson(await _call('POST', '/orders/$code/reorder'));
+  Future<ReorderDto> reorder(String code) async {
+    final json = await _call('POST', '/orders/$code/reorder') as Json;
+    final result = ReorderDto.fromJson(json);
+    await _cache.saveCart(json['cart'] as Json);
+    return result;
+  }
 
   // Perfil e configurações
 
@@ -326,13 +355,15 @@ class RangoApi {
     await _call('GET', '/notifications?unreadOnly=true&pageSize=1'),
   );
 
-  // Sair: a sessão do aparelho é apagada antes de avisar o servidor, para
-  // sair funcionar sem rede. O aviso revoga o refresh token e não é esperado.
+  // Sair: a sessão e as cópias do aparelho são apagadas antes de avisar o
+  // servidor, para sair funcionar sem rede. O aviso revoga o refresh token e
+  // não é esperado.
   Future<void> logout() async {
     final token = _refreshToken;
     _accessToken = null;
     _refreshToken = null;
     await _storage.saveRefreshToken(null);
+    await _cache.clear();
     if (token == null) return;
     unawaited(
       _send('POST', '/auth/logout', false, {
@@ -467,6 +498,7 @@ class RangoApi {
     _accessToken = null;
     _refreshToken = null;
     await _storage.saveRefreshToken(null);
+    await _cache.clear();
     if (hadSession) onSessionExpired();
   }
 

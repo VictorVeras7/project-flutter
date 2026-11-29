@@ -13,6 +13,7 @@ import 'ui/checkout/address_screen.dart';
 import 'ui/checkout/checkout_screen.dart';
 import 'ui/checkout/payment_screen.dart';
 import 'ui/components/bottom_nav_bar.dart';
+import 'ui/components/offline_banner.dart';
 import 'ui/order/order_detail_screen.dart';
 import 'ui/order/order_placed_screen.dart';
 import 'ui/order/orders_screen.dart';
@@ -151,6 +152,7 @@ class _AppHomeState extends State<_AppHome> {
     super.initState();
     _store.addListener(_showMessage);
     _store.onSessionExpired(() => _reset([Screen.welcome, Screen.login]));
+    _store.onReconnect = _reloadScreen;
     _start();
   }
 
@@ -184,6 +186,22 @@ class _AppHomeState extends State<_AppHome> {
   Future<void> _signOut(Future<void> Function() action) async {
     await action();
     _reset([Screen.welcome]);
+  }
+
+  // Conexão de volta: as abas abertas offline não buscaram nada. A Home, o
+  // carrinho e os badges o store já atualiza.
+  void _reloadScreen() {
+    switch (_stack.last) {
+      case Screen.profile || Screen.editProfile:
+        _store.loadProfile();
+      case Screen.favorites:
+        _store.loadFavorites();
+      case Screen.orders:
+        _store.loadOrders(_store.ordersGroup);
+      case Screen.search:
+        _store.openSearch();
+      default:
+    }
   }
 
   // Pelo Perfil ("Editar perfil", botão e linha) ou por "Dados pessoais".
@@ -331,6 +349,27 @@ class _AppHomeState extends State<_AppHome> {
     );
   }
 
+  // Offline, a faixa entra no topo e a tela não reserva de novo o espaço da
+  // barra de status. A estrutura é a mesma com e sem faixa, para a tela não
+  // perder o estado (rolagem, campos) quando a conexão cai ou volta.
+  Widget _withOfflineBanner(Widget screen) {
+    final offline = _store.offline;
+    return Column(
+      children: [
+        if (offline) const OfflineBanner(),
+        Expanded(
+          child: Builder(
+            builder: (context) => MediaQuery.removePadding(
+              context: context,
+              removeTop: offline,
+              child: screen,
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
   Future<void> _openProduct(String id) async {
     _productVisit++;
     _open(Screen.product);
@@ -345,6 +384,15 @@ class _AppHomeState extends State<_AppHome> {
   }
 
   void _openCheckout() {
+    // Sem rede o carrinho continua visível, mas o pedido precisa do servidor.
+    if (_store.offline) {
+      showRangoToast(
+        context,
+        'Você está offline. Conecte-se para finalizar o pedido.',
+        kind: RangoToastKind.info,
+      );
+      return;
+    }
     _open(Screen.checkout);
     _store.loadCheckout();
   }
@@ -378,226 +426,228 @@ class _AppHomeState extends State<_AppHome> {
       },
       child: ListenableBuilder(
         listenable: _store,
-        builder: (context, _) => _withNav(switch (_stack.last) {
-          Screen.splash => const _Splash(),
-          Screen.welcome => WelcomeScreen(
-            onLogin: () => _open(Screen.login),
-            onSignup: () => _open(Screen.signup),
-          ),
-          Screen.login => LoginScreen(
-            onBack: _back,
-            authenticate: _store.login,
-            onLoginSuccess: _signedIn,
-            onForgotPassword: () => _comingSoon('Recuperar senha'),
-            onSignup: () => _open(Screen.signup),
-          ),
-          Screen.signup => SignupScreen(
-            onBack: _back,
-            register: _store.register,
-            onSignupSuccess: () {
-              _signedIn();
-              showRangoToast(context, 'Conta criada com sucesso!');
-            },
-            onLogin: () => _open(Screen.login),
-          ),
-          Screen.home => HomeScreen(
-            userName: _store.userName,
-            address: _store.address,
-            cartCount: _store.cartCount,
-            hasUnread: _store.unreadNotifications > 0,
-            loading: _store.homeLoading,
-            categories: _store.categories,
-            sections: _store.sections,
-            categoryProducts: _store.categoryProducts,
-            favoriteIds: _store.favoriteIds,
-            onCategoryChange: _store.loadCategory,
-            onToggleFavorite: _store.toggleFavorite,
-            onAddToCart: _store.addToCart,
-            onOpenProduct: _openProduct,
-            onOpenCart: _openCart,
-            onOpenNotifications: () => _comingSoon('Notificações'),
-            onOpenSearch: () => _selectTab(NavTab.search),
-            onOpenProfile: () => _selectTab(NavTab.profile),
-            onOpenAddress: _openAddress,
-            onSeeAll: _seeAll,
-          ),
-          Screen.search => SearchScreen(
-            query: _store.searchQuery,
-            filters: _store.searchFilters,
-            idle: _store.searchIdle,
-            results: _store.searchResults,
-            total: _store.searchTotal,
-            recent: _store.recentSearches,
-            suggestions: _store.suggestions,
-            categories: _store.categories,
-            favoriteIds: _store.favoriteIds,
-            onQueryChanged: _store.setSearchQuery,
-            onSubmit: _store.submitSearch,
-            onPickTerm: _store.searchFor,
-            onClearRecent: _store.clearRecentSearches,
-            onApplyFilters: (filters) =>
-                _store.applySearchFilters(filters, announce: true),
-            onChangeFilters: _store.applySearchFilters,
-            onOpenProduct: _openSearchResult,
-            onToggleFavorite: _store.toggleFavorite,
-            onAddToCart: _store.addToCart,
-          ),
-          Screen.profile => ProfileScreen(
-            profile: _store.profile,
-            unreadCount: _store.unreadNotifications,
-            addressCount: _store.addresses.length,
-            paymentCount: _store.paymentMethods.length,
-            theme: _store.themePreference.value,
-            onLoad: _store.loadProfile,
-            onOpenNotifications: () => _comingSoon('Notificações'),
-            onEditProfile: _openEditProfile,
-            onAddresses: _openAddress,
-            onPayments: _openPayments,
-            onSettings: () => _open(Screen.settings),
-            onTheme: () => _open(Screen.themeSettings),
-            onHelp: () => showRangoToast(
-              context,
-              'Central de ajuda em breve.',
-              kind: RangoToastKind.info,
+        builder: (context, _) => _withNav(
+          _withOfflineBanner(switch (_stack.last) {
+            Screen.splash => const _Splash(),
+            Screen.welcome => WelcomeScreen(
+              onLogin: () => _open(Screen.login),
+              onSignup: () => _open(Screen.signup),
             ),
-            onLogout: () => _signOut(_store.logout),
-          ),
-          Screen.editProfile => switch (_store.profile) {
-            final profile? => EditProfileScreen(
-              profile: profile,
-              savingPhoto: _store.savingAvatar,
+            Screen.login => LoginScreen(
               onBack: _back,
-              onSave: _store.updateProfile,
-              onTakePhoto: _store.takeAvatarPhoto,
-              onRemovePhoto: _store.removeAvatar,
+              authenticate: _store.login,
+              onLoginSuccess: _signedIn,
+              onForgotPassword: () => _comingSoon('Recuperar senha'),
+              onSignup: () => _open(Screen.signup),
             ),
-            null => const _Splash(),
-          },
-          Screen.settings => SettingsScreen(
-            theme: _store.themePreference.value,
-            onBack: _back,
-            onTheme: () => _open(Screen.themeSettings),
-            onNotifications: () => _open(Screen.notificationSettings),
-            onLanguage: () => showRangoToast(
-              context,
-              'Por enquanto, o app está disponível apenas em português.',
-              kind: RangoToastKind.info,
+            Screen.signup => SignupScreen(
+              onBack: _back,
+              register: _store.register,
+              onSignupSuccess: () {
+                _signedIn();
+                showRangoToast(context, 'Conta criada com sucesso!');
+              },
+              onLogin: () => _open(Screen.login),
             ),
-            onPersonalData: _openEditProfile,
-            onAddresses: _openAddress,
-            onPayments: _openPayments,
-            onSync: _store.syncNow,
-            onClearData: () => _signOut(_store.clearLocalData),
-            onHelp: () => showRangoToast(
-              context,
-              'Central de ajuda em breve.',
-              kind: RangoToastKind.info,
+            Screen.home => HomeScreen(
+              userName: _store.userName,
+              address: _store.address,
+              cartCount: _store.cartCount,
+              hasUnread: _store.unreadNotifications > 0,
+              loading: _store.homeLoading,
+              categories: _store.categories,
+              sections: _store.sections,
+              categoryProducts: _store.categoryProducts,
+              favoriteIds: _store.favoriteIds,
+              onCategoryChange: _store.loadCategory,
+              onToggleFavorite: _store.toggleFavorite,
+              onAddToCart: _store.addToCart,
+              onOpenProduct: _openProduct,
+              onOpenCart: _openCart,
+              onOpenNotifications: () => _comingSoon('Notificações'),
+              onOpenSearch: () => _selectTab(NavTab.search),
+              onOpenProfile: () => _selectTab(NavTab.profile),
+              onOpenAddress: _openAddress,
+              onSeeAll: _seeAll,
             ),
-            onTerms: () => _comingSoon('Termos e privacidade'),
-          ),
-          Screen.themeSettings => ThemeScreen(
-            theme: _store.themePreference.value,
-            onBack: _back,
-            onSelect: _store.setTheme,
-          ),
-          Screen.notificationSettings => NotificationSettingsScreen(
-            prefs: _store.notificationPrefs,
-            onBack: _back,
-            onToggle: _store.setNotification,
-          ),
-          Screen.favorites => FavoritesScreen(
-            favorites: _store.favorites,
-            onLoad: _store.loadFavorites,
-            onOpenProduct: _openProduct,
-            onRemove: _store.toggleFavorite,
-            onAddToCart: _store.addToCart,
-            onExplore: () => _selectTab(NavTab.home),
-          ),
-          Screen.product => ProductScreen(
-            key: ValueKey(_productVisit),
-            preview: _store.productPreview,
-            detail: _store.productDetail,
-            favorite: _store.favoriteIds.contains(
-              _store.productDetail?.product.id ?? _store.productPreview?.id,
+            Screen.search => SearchScreen(
+              query: _store.searchQuery,
+              filters: _store.searchFilters,
+              idle: _store.searchIdle,
+              results: _store.searchResults,
+              total: _store.searchTotal,
+              recent: _store.recentSearches,
+              suggestions: _store.suggestions,
+              categories: _store.categories,
+              favoriteIds: _store.favoriteIds,
+              onQueryChanged: _store.setSearchQuery,
+              onSubmit: _store.submitSearch,
+              onPickTerm: _store.searchFor,
+              onClearRecent: _store.clearRecentSearches,
+              onApplyFilters: (filters) =>
+                  _store.applySearchFilters(filters, announce: true),
+              onChangeFilters: _store.applySearchFilters,
+              onOpenProduct: _openSearchResult,
+              onToggleFavorite: _store.toggleFavorite,
+              onAddToCart: _store.addToCart,
             ),
-            onBack: _back,
-            onToggleFavorite: _store.toggleFavorite,
-            onAdd: _store.addToCart,
-          ),
-          Screen.cart => CartScreen(
-            cart: _store.cart,
-            loading: _store.cartLoading,
-            onBack: _back,
-            onOpenProduct: _openProduct,
-            onChangeQuantity: _store.changeQuantity,
-            onRemove: _store.removeLine,
-            onClear: _store.clearCart,
-            onApplyCoupon: _store.applyCoupon,
-            onCheckout: _openCheckout,
-            onContinueShopping: () => _reset([Screen.home]),
-          ),
-          Screen.checkout => CheckoutScreen(
-            cart: _store.cart,
-            address: _store.selectedAddress,
-            payment: _store.selectedPayment,
-            loading: _store.checkoutLoading,
-            placing: _store.placingOrder,
-            onBack: _back,
-            onChangeAddress: () => _open(Screen.address),
-            onChangePayment: () => _open(Screen.payment),
-            onConfirm: _confirmOrder,
-          ),
-          Screen.address => AddressScreen(
-            addresses: _store.addresses,
-            selectedId: _store.selectedAddressId,
-            loading: _store.checkoutLoading,
-            onBack: _back,
-            onChoose: _store.chooseAddress,
-            onSave: _store.createAddress,
-            onUpdate: _store.updateAddress,
-            onDelete: _store.deleteAddress,
-            onConfirm: _store.confirmAddress,
-          ),
-          Screen.payment => PaymentScreen(
-            methods: _store.paymentMethods,
-            selectedId: _store.selectedPaymentId,
-            loading: _store.checkoutLoading,
-            onBack: _back,
-            onChoose: _store.choosePayment,
-          ),
-          Screen.orderPlaced => switch (_store.lastOrder) {
-            final order? => OrderPlacedScreen(
-              order: order,
-              onTrack: () => _openTracking(order.code),
-              onHome: _enterHome,
+            Screen.profile => ProfileScreen(
+              profile: _store.profile,
+              unreadCount: _store.unreadNotifications,
+              addressCount: _store.addresses.length,
+              paymentCount: _store.paymentMethods.length,
+              theme: _store.themePreference.value,
+              onLoad: _store.loadProfile,
+              onOpenNotifications: () => _comingSoon('Notificações'),
+              onEditProfile: _openEditProfile,
+              onAddresses: _openAddress,
+              onPayments: _openPayments,
+              onSettings: () => _open(Screen.settings),
+              onTheme: () => _open(Screen.themeSettings),
+              onHelp: () => showRangoToast(
+                context,
+                'Central de ajuda em breve.',
+                kind: RangoToastKind.info,
+              ),
+              onLogout: () => _signOut(_store.logout),
             ),
-            null => const _Splash(),
-          },
-          Screen.tracking => TrackingScreen(
-            order: _store.trackedOrder,
-            onBack: _back,
-            onChat: () => _comingSoon('Conversar com o entregador'),
-            onCall: () => _comingSoon('Ligar para o entregador'),
-          ),
-          Screen.orders => OrdersScreen(
-            orders: _store.orders,
-            group: _store.ordersGroup,
-            onSelectGroup: _store.selectOrdersGroup,
-            onLoad: _store.loadOrders,
-            onOpen: _openOrder,
-            onTrack: _openTracking,
-            onReorder: _reorder,
-            onOrderNow: () => _selectTab(NavTab.home),
-          ),
-          Screen.orderDetail => OrderDetailScreen(
-            order: _store.openedOrder,
-            onBack: _back,
-            onReorder: () {
-              final code = _store.openedOrder?.code;
-              if (code != null) _reorder(code);
+            Screen.editProfile => switch (_store.profile) {
+              final profile? => EditProfileScreen(
+                profile: profile,
+                savingPhoto: _store.savingAvatar,
+                onBack: _back,
+                onSave: _store.updateProfile,
+                onTakePhoto: _store.takeAvatarPhoto,
+                onRemovePhoto: _store.removeAvatar,
+              ),
+              null => const _Splash(),
             },
-          ),
-        }),
+            Screen.settings => SettingsScreen(
+              theme: _store.themePreference.value,
+              onBack: _back,
+              onTheme: () => _open(Screen.themeSettings),
+              onNotifications: () => _open(Screen.notificationSettings),
+              onLanguage: () => showRangoToast(
+                context,
+                'Por enquanto, o app está disponível apenas em português.',
+                kind: RangoToastKind.info,
+              ),
+              onPersonalData: _openEditProfile,
+              onAddresses: _openAddress,
+              onPayments: _openPayments,
+              onSync: _store.syncNow,
+              onClearData: () => _signOut(_store.clearLocalData),
+              onHelp: () => showRangoToast(
+                context,
+                'Central de ajuda em breve.',
+                kind: RangoToastKind.info,
+              ),
+              onTerms: () => _comingSoon('Termos e privacidade'),
+            ),
+            Screen.themeSettings => ThemeScreen(
+              theme: _store.themePreference.value,
+              onBack: _back,
+              onSelect: _store.setTheme,
+            ),
+            Screen.notificationSettings => NotificationSettingsScreen(
+              prefs: _store.notificationPrefs,
+              onBack: _back,
+              onToggle: _store.setNotification,
+            ),
+            Screen.favorites => FavoritesScreen(
+              favorites: _store.favorites,
+              onLoad: _store.loadFavorites,
+              onOpenProduct: _openProduct,
+              onRemove: _store.toggleFavorite,
+              onAddToCart: _store.addToCart,
+              onExplore: () => _selectTab(NavTab.home),
+            ),
+            Screen.product => ProductScreen(
+              key: ValueKey(_productVisit),
+              preview: _store.productPreview,
+              detail: _store.productDetail,
+              favorite: _store.favoriteIds.contains(
+                _store.productDetail?.product.id ?? _store.productPreview?.id,
+              ),
+              onBack: _back,
+              onToggleFavorite: _store.toggleFavorite,
+              onAdd: _store.addToCart,
+            ),
+            Screen.cart => CartScreen(
+              cart: _store.cart,
+              loading: _store.cartLoading,
+              onBack: _back,
+              onOpenProduct: _openProduct,
+              onChangeQuantity: _store.changeQuantity,
+              onRemove: _store.removeLine,
+              onClear: _store.clearCart,
+              onApplyCoupon: _store.applyCoupon,
+              onCheckout: _openCheckout,
+              onContinueShopping: () => _reset([Screen.home]),
+            ),
+            Screen.checkout => CheckoutScreen(
+              cart: _store.cart,
+              address: _store.selectedAddress,
+              payment: _store.selectedPayment,
+              loading: _store.checkoutLoading,
+              placing: _store.placingOrder,
+              onBack: _back,
+              onChangeAddress: () => _open(Screen.address),
+              onChangePayment: () => _open(Screen.payment),
+              onConfirm: _confirmOrder,
+            ),
+            Screen.address => AddressScreen(
+              addresses: _store.addresses,
+              selectedId: _store.selectedAddressId,
+              loading: _store.checkoutLoading,
+              onBack: _back,
+              onChoose: _store.chooseAddress,
+              onSave: _store.createAddress,
+              onUpdate: _store.updateAddress,
+              onDelete: _store.deleteAddress,
+              onConfirm: _store.confirmAddress,
+            ),
+            Screen.payment => PaymentScreen(
+              methods: _store.paymentMethods,
+              selectedId: _store.selectedPaymentId,
+              loading: _store.checkoutLoading,
+              onBack: _back,
+              onChoose: _store.choosePayment,
+            ),
+            Screen.orderPlaced => switch (_store.lastOrder) {
+              final order? => OrderPlacedScreen(
+                order: order,
+                onTrack: () => _openTracking(order.code),
+                onHome: _enterHome,
+              ),
+              null => const _Splash(),
+            },
+            Screen.tracking => TrackingScreen(
+              order: _store.trackedOrder,
+              onBack: _back,
+              onChat: () => _comingSoon('Conversar com o entregador'),
+              onCall: () => _comingSoon('Ligar para o entregador'),
+            ),
+            Screen.orders => OrdersScreen(
+              orders: _store.orders,
+              group: _store.ordersGroup,
+              onSelectGroup: _store.selectOrdersGroup,
+              onLoad: _store.loadOrders,
+              onOpen: _openOrder,
+              onTrack: _openTracking,
+              onReorder: _reorder,
+              onOrderNow: () => _selectTab(NavTab.home),
+            ),
+            Screen.orderDetail => OrderDetailScreen(
+              order: _store.openedOrder,
+              onBack: _back,
+              onReorder: () {
+                final code = _store.openedOrder?.code;
+                if (code != null) _reorder(code);
+              },
+            ),
+          }),
+        ),
       ),
     );
   }
